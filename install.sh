@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Install the zypper-updates Noctalia plugin and put its widget on the bar.
-# Safe to run more than once. Noctalia must be running.
+# Noctalia must be running. Safe to re-run.
+# Asks for sudo once to install two root units: a repo refresh the current user
+# can start without a password, and the update itself, which asks for the admin
+# password through polkit.
 #
 #   ./install.sh                  # widget goes after "media" (or at the end)
 #   ./install.sh tray             # widget goes before "tray" instead
@@ -11,8 +13,10 @@ WIDGET_ID="$PLUGIN_ID:widget"
 SOURCE_NAME="local"
 BAR_KEY="bar.default.end"
 BEFORE="${1:-}"
-
-# The plugin source is this repo: the folder holding zypper-updates/.
+REFRESH_UNIT="zypper-updates-refresh.service"
+UNIT_PATH="/etc/systemd/system/$REFRESH_UNIT"
+UPGRADE_UNIT="zypper-updates-upgrade.service"
+RULE_PATH="/etc/polkit-1/rules.d/50-zypper-updates-refresh.rules"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -23,7 +27,46 @@ command -v python3  >/dev/null || die "python3 not found"
 [[ -f "$REPO_DIR/zypper-updates/plugin.toml" ]] || die "zypper-updates/plugin.toml not found next to this script"
 noctalia msg plugins list >/dev/null 2>&1 || die "noctalia is not running; start it and re-run"
 
-# 1. Plugin source
+unit="[Unit]
+Description=Refresh zypper repositories
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/zypper --non-interactive refresh
+"
+case "$(. /etc/os-release && echo "$ID")" in
+  opensuse-tumbleweed|opensuse-slowroll) upgrade_cmd="dup" ;;
+  *) upgrade_cmd="update" ;;
+esac
+upgrade_unit="[Unit]
+Description=Install zypper updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+SuccessExitStatus=100 101 102 103 106 107
+ExecStart=/usr/bin/zypper --non-interactive $upgrade_cmd --auto-agree-with-licenses
+"
+rule="polkit.addRule(function (action, subject) {
+  if (action.id == \"org.freedesktop.systemd1.manage-units\" &&
+      action.lookup(\"unit\") == \"$REFRESH_UNIT\" &&
+      action.lookup(\"verb\") == \"start\" &&
+      subject.user == \"$USER\" && subject.local && subject.active) {
+    return polkit.Result.YES;
+  }
+});
+"
+printf '%s' "$unit" | sudo tee "$UNIT_PATH" >/dev/null
+printf '%s' "$upgrade_unit" | sudo tee "/etc/systemd/system/$UPGRADE_UNIT" >/dev/null
+printf '%s' "$rule" | sudo tee "$RULE_PATH" >/dev/null
+sudo chmod 644 "$RULE_PATH"
+sudo systemctl daemon-reload
+echo "installed $REFRESH_UNIT, $UPGRADE_UNIT (zypper $upgrade_cmd) and $RULE_PATH"
+
 if grep -q "^$SOURCE_NAME " <<<"$(noctalia msg plugins source list)"; then
   echo "source '$SOURCE_NAME' already registered"
 else
@@ -31,7 +74,6 @@ else
   echo "added source '$SOURCE_NAME' -> $REPO_DIR"
 fi
 
-# 2. Enable the plugin (it can take a moment to show up after adding the source)
 line=""
 for _ in {1..10}; do
   line="$(noctalia msg plugins list | grep "^$PLUGIN_ID " || true)"
@@ -46,7 +88,6 @@ else
   echo "enabled $PLUGIN_ID"
 fi
 
-# 3. Add the widget to the bar, if it is not there yet
 current="$(noctalia msg config-get "$BAR_KEY")"
 new="$(python3 - "$current" "$WIDGET_ID" "$BEFORE" <<'EOF'
 import ast, json, sys
@@ -70,4 +111,5 @@ else
   echo "added widget to $BAR_KEY"
 fi
 
+noctalia msg plugin "$PLUGIN_ID:service" all check >/dev/null
 echo "done. Left-click the 📦 count to list updates, right-click to re-check."

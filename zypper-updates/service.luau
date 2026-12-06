@@ -1,19 +1,23 @@
 --!nonstrict
--- Headless service: periodically runs `zypper list-updates` (as the normal user,
--- reading the cached repo metadata) and publishes the result as shared state.
---
--- state "zypper" = {
---   status = "checking" | "ok" | "error",
---   packages = { { name, old, new, arch }, ... },
---   error = string?, checked_at = os.time()?
--- }
+
+local REFRESH_UNIT = "zypper-updates-refresh.service"
+local UPGRADE_UNIT = "zypper-updates-upgrade.service"
+local ZYPPER_EXIT_REBOOT_NEEDED = 102
+local ZYPPER_EXIT_LOCKED = 7
+local BUSY_RETRY_SECONDS = 60
 
 local state = { status = "checking", packages = {} }
 local checking = false
-local lastCheck = 0
+local upgrading = false
+local waitingForUpgrade = false
+local nextCheck = 0
 
 local function publish()
   noctalia.state.set("zypper", state)
+end
+
+local function intervalSeconds()
+  return (noctalia.getConfig("check_interval") or 30) * 60
 end
 
 local function xmlUnescape(s)
@@ -43,19 +47,14 @@ local function parse(xml)
   return packages
 end
 
-local function check()
-  if checking then
-    return
-  end
-  checking = true
-  lastCheck = os.time()
-  state.status = "checking"
-  publish()
-
+local function listUpdates()
   noctalia.runAsync({ "zypper", "--non-interactive", "--xmlout", "list-updates" }, function(res)
     checking = false
     local out = res.stdout or ""
-    if res.timedOut then
+    if res.exitCode == ZYPPER_EXIT_LOCKED then
+      state.status = "busy"
+      nextCheck = os.time() + BUSY_RETRY_SECONDS
+    elseif res.timedOut then
       state.status = "error"
       state.error = "zypper timed out"
     elseif res.exitCode ~= 0 or not out:find("<update%-status") then
@@ -72,16 +71,87 @@ local function check()
   end)
 end
 
--- Widget right-click and the panel's refresh button ask for a check via state.
+local function check()
+  if checking or upgrading then
+    return
+  end
+  checking = true
+  nextCheck = os.time() + intervalSeconds()
+  state.status = "checking"
+  publish()
+
+  -- Starting the unit without a password relies on the polkit rule install.sh adds.
+  noctalia.runAsync({ "systemctl", "--no-ask-password", "start", REFRESH_UNIT }, function(res)
+    state.refreshed = res.exitCode == 0
+    listUpdates()
+  end)
+end
+
+local function finishUpgrade(result, status)
+  upgrading = false
+  waitingForUpgrade = false
+  if result == "success" then
+    noctalia.notify("System updated", status == ZYPPER_EXIT_REBOOT_NEEDED and "Reboot to finish the update" or nil)
+  else
+    noctalia.notifyError(
+      "Update failed",
+      "See journalctl -u " .. UPGRADE_UNIT .. ", or run the update in a terminal to resolve conflicts"
+    )
+  end
+  check()
+end
+
+local function pollUpgrade()
+  waitingForUpgrade = false
+  noctalia.runAsync({ "systemctl", "show", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", UPGRADE_UNIT }, function(res)
+    local props = {}
+    for key, value in (res.stdout or ""):gmatch("(%w+)=([^\n]*)") do
+      props[key] = value
+    end
+    if props.ActiveState == "activating" then
+      waitingForUpgrade = true
+    else
+      finishUpgrade(props.Result, tonumber(props.ExecMainStatus))
+    end
+  end)
+end
+
+local function upgrade()
+  if upgrading then
+    return
+  end
+  upgrading = true
+  state.status = "updating"
+  publish()
+
+  noctalia.runAsync({ "systemctl", "start", UPGRADE_UNIT }, function(res)
+    if not res.timedOut and res.exitCode ~= 0 and (res.stderr or ""):find("Access denied") then
+      upgrading = false
+      check()
+      return
+    end
+    pollUpgrade()
+  end)
+end
+
 noctalia.state.watch("zypper_check_request", function(_)
   check()
+end)
+
+local lastUpdateRequest = noctalia.state.get("zypper_update_request")
+noctalia.state.watch("zypper_update_request", function(v)
+  if v and v ~= lastUpdateRequest then
+    lastUpdateRequest = v
+    upgrade()
+  end
 end)
 
 noctalia.setUpdateInterval(60000)
 
 function update()
-  local minutes = noctalia.getConfig("check_interval") or 30
-  if os.time() - lastCheck >= minutes * 60 then
+  if waitingForUpgrade then
+    pollUpgrade()
+  elseif os.time() >= nextCheck then
     check()
   end
 end
@@ -89,6 +159,8 @@ end
 function onIpc(event, _payload)
   if event == "check" then
     check()
+  elseif event == "update" then
+    upgrade()
   end
 end
 

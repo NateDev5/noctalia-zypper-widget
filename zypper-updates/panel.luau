@@ -1,5 +1,4 @@
 --!nonstrict
--- Popup panel listing every package zypper wants to update.
 
 local state = noctalia.state.get("zypper")
 local query = ""
@@ -7,43 +6,65 @@ local query = ""
 local function render()
   local packages = (state and state.packages) or {}
   local checking = state and state.status == "checking"
+  local updating = state and state.status == "updating"
 
   local title = #packages == 1 and "1 update" or `{#packages} updates`
   local subtitle = "Not checked yet"
-  if checking then
+  if updating then
+    subtitle = "Installing updates…"
+  elseif checking then
     subtitle = "Checking…"
+  elseif state and state.status == "busy" then
+    subtitle = "zypper is busy, retrying in a minute"
   elseif state and state.status == "error" then
     subtitle = "Check failed: " .. (state.error or "?")
   elseif state and state.checked_at then
     subtitle = "Last checked " .. os.date("%H:%M", state.checked_at)
   end
+  if state and state.refreshed == false and not checking then
+    subtitle ..= " · repos not refreshed"
+  end
 
-  local header = ui.row({ key = "header", align = "center", gap = 8 }, {
+  local headerItems = {
     ui.glyph({ name = "package", size = 20, color = "primary" }),
     ui.column({ flexGrow = 1, gap = 2 }, {
       ui.label({ text = title, fontSize = 15, fontWeight = "bold", color = "on_surface" }),
       ui.label({ text = subtitle, fontSize = 11, color = "on_surface_variant" }),
     }),
-    ui.button({
-      key = "btn-refresh",
-      glyph = "refresh",
+  }
+  if #packages > 0 then
+    table.insert(headerItems, ui.button({
+      key = "btn-update",
+      glyph = "download",
       variant = "ghost",
-      tooltip = "Check now",
-      enabled = not checking,
+      tooltip = "Install all updates",
+      enabled = not updating and not checking,
       onClick = function()
-        noctalia.state.set("zypper_check_request", os.time())
-      end,
-    }),
-    ui.button({
-      key = "btn-close",
-      glyph = "close",
-      variant = "ghost",
-      tooltip = "Close",
-      onClick = function()
+        noctalia.state.set("zypper_update_request", os.time())
         panel.close()
       end,
-    }),
-  })
+    }))
+  end
+  table.insert(headerItems, ui.button({
+    key = "btn-refresh",
+    glyph = "refresh",
+    variant = "ghost",
+    tooltip = "Check now",
+    enabled = not checking and not updating,
+    onClick = function()
+      noctalia.state.set("zypper_check_request", os.time())
+    end,
+  }))
+  table.insert(headerItems, ui.button({
+    key = "btn-close",
+    glyph = "close",
+    variant = "ghost",
+    tooltip = "Close",
+    onClick = function()
+      panel.close()
+    end,
+  }))
+  local header = ui.row({ key = "header", align = "center", gap = 8 }, headerItems)
 
   local q = query:lower()
   local rows = {}

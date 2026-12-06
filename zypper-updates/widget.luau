@@ -1,6 +1,4 @@
 --!nonstrict
--- Bar widget: package glyph + number of pending zypper updates.
--- Left click: open the package list. Right click: re-check now.
 
 local state = noctalia.state.get("zypper")
 
@@ -9,6 +7,9 @@ local function render()
   if not state or (state.status == "checking" and not state.checked_at) then
     barWidget.setText("…")
     barWidget.setTooltip("Checking for updates…")
+  elseif state.status == "busy" and not state.checked_at then
+    barWidget.setText("…")
+    barWidget.setTooltip("zypper is busy, retrying in a minute")
   elseif state.status == "error" and not state.checked_at then
     barWidget.setGlyph("alert-circle")
     barWidget.setText("!")
@@ -20,10 +21,18 @@ local function render()
     if state.checked_at then
       tip ..= "\nLast checked " .. os.date("%H:%M", state.checked_at)
     end
-    if state.status == "checking" then
+    if state.status == "updating" then
+      barWidget.setGlyph("download")
+      tip ..= "\nInstalling updates…"
+    elseif state.status == "checking" then
       tip ..= " (checking…)"
+    elseif state.status == "busy" then
+      tip ..= "\nzypper is busy, retrying in a minute"
     elseif state.status == "error" then
       tip ..= "\nLast check failed: " .. (state.error or "?")
+    end
+    if state.refreshed == false then
+      tip ..= "\nRepositories could not be refreshed; run install.sh"
     end
     barWidget.setTooltip(tip)
   end
