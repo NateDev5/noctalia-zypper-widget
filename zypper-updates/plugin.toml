@@ -1,0 +1,37 @@
+id = "nate/zypper-updates"
+name = "Zypper Updates"
+version = "0.1.0"
+plugin_api = 43
+author = "nate"
+license = "MIT"
+icon = "package"
+description = "Shows how many zypper package updates are pending; click to list them."
+dependencies = ["zypper"]
+tags = ["bar", "panel", "service", "system", "opensuse"]
+
+[[setting]]
+key = "check_interval"
+type = "int"
+label_key = "settings.check_interval.label"
+description_key = "settings.check_interval.description"
+default = 30
+min = 1
+max = 1440
+
+# Background checker: runs `zypper list-updates` and publishes the result to
+# shared state, so every bar instance (one per monitor) shares a single check.
+[[service]]
+id = "service"
+entry = "service.luau"
+
+[[widget]]
+id = "widget"
+entry = "widget.luau"
+
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 440
+height = 520
+placement = "attached"
+open_near_click = true

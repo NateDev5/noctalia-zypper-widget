@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "check_interval": {
+      "label": "Check interval (minutes)",
+      "description": "How often to run zypper list-updates"
+    }
+  }
+}
